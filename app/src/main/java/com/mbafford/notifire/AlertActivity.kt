@@ -13,6 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -79,11 +80,35 @@ class AlertActivity : ComponentActivity() {
                             modifier = Modifier.padding(top = 8.dp),
                         )
                         Spacer(Modifier.height(48.dp))
-                        alert.actions.forEach { (label, pi) ->
-                            FilledTonalButton(
-                                onClick = { press(label, pi) },
-                                modifier = Modifier.fillMaxWidth().height(64.dp).padding(bottom = 8.dp),
-                            ) { Text(label, style = MaterialTheme.typography.titleMedium) }
+                        val (big, small) = alert.actions.partition { alert.rule.isBigButton(it.first) }
+                        if (big.isEmpty()) {
+                            // No big-button rule (or nothing matched): every button full width, as before.
+                            alert.actions.forEach { (label, pi) ->
+                                FilledTonalButton(
+                                    onClick = { press(label, pi) },
+                                    modifier = Modifier.fillMaxWidth().height(64.dp).padding(bottom = 8.dp),
+                                ) { Text(label, style = MaterialTheme.typography.titleMedium) }
+                            }
+                        } else {
+                            big.forEach { (label, pi) ->
+                                Button(
+                                    onClick = { press(label, pi) },
+                                    modifier = Modifier.fillMaxWidth().height(96.dp).padding(bottom = 12.dp),
+                                ) { Text(label, style = MaterialTheme.typography.headlineSmall) }
+                            }
+                            small.chunked(2).forEach { pair ->
+                                Row(
+                                    Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    pair.forEach { (label, pi) ->
+                                        FilledTonalButton(
+                                            onClick = { press(label, pi) },
+                                            modifier = Modifier.weight(1f).height(48.dp),
+                                        ) { Text(label, maxLines = 1) }
+                                    }
+                                }
+                            }
                         }
                         Spacer(Modifier.height(8.dp))
                         Button(onClick = ::open, modifier = Modifier.fillMaxWidth().height(64.dp)) {

@@ -28,6 +28,8 @@ data class Rule(
     val escalateSec: Int = 5,
     /** How hard to buzz, at the alert and again at escalation. */
     val vibration: Vibration = Vibration.LONG,
+    /** Regex for the alert screen's big button(s), e.g. "approve"; the other buttons go small underneath. */
+    val bigButton: String = "",
 ) {
     /** The sound to play, or null for none. */
     fun sound(ctx: Context): Uri? = when (soundUri) {
@@ -41,6 +43,13 @@ data class Rule(
         if (autoPress.isBlank()) return null
         val re = runCatching { Regex(autoPress, RegexOption.IGNORE_CASE) }.getOrNull() ?: return null
         return labels.firstOrNull { re.containsMatchIn(it) && !APPROVAL.containsMatchIn(it) }
+    }
+
+    /** Whether [label] gets the alert screen's big button. Blank or bad regex = none do. */
+    fun isBigButton(label: String): Boolean {
+        if (bigButton.isBlank()) return false
+        val re = runCatching { Regex(bigButton, RegexOption.IGNORE_CASE) }.getOrNull()
+        return re?.containsMatchIn(label) ?: label.contains(bigButton, ignoreCase = true)
     }
 
     fun matches(n: Seen): Boolean {
@@ -58,6 +67,7 @@ data class Rule(
         .put("autoPress", autoPress).put("soundUri", soundUri)
         .put("volumePct", volumePct).put("escalateSec", escalateSec)
         .put("vibration", vibration.name.lowercase())
+        .put("bigButton", bigButton)
 
     companion object {
         fun fromJson(o: JSONObject) = Rule(
@@ -74,6 +84,7 @@ data class Rule(
             volumePct = o.optInt("volumePct", 30),
             escalateSec = o.optInt("escalateSec", 5),
             vibration = Vibration.parse(o.optString("vibration")),
+            bigButton = o.optString("bigButton"),
         )
 
         const val NO_SOUND = "none"

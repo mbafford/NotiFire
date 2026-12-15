@@ -199,7 +199,7 @@ private fun Home(
             ListItem(
                 leadingContent = { AppIcon(r.pkg) },
                 headlineContent = { Text(r.appLabel) },
-                supportingContent = { Text(r.summary(), maxLines = 3, overflow = TextOverflow.Ellipsis) },
+                supportingContent = { Text(r.summary(), maxLines = 4, overflow = TextOverflow.Ellipsis) },
                 trailingContent = { Switch(r.enabled, onCheckedChange = { onToggle(r, it) }) },
                 modifier = Modifier.clickable { onEdit(r) },
             )
@@ -286,6 +286,7 @@ private fun RuleEditor(
     var duration by remember { mutableStateOf(rule.durationSec.toString()) }
     var sound by remember { mutableStateOf(rule.soundSec.toString()) }
     var autoPress by remember { mutableStateOf(rule.autoPress) }
+    var bigButton by remember { mutableStateOf(rule.bigButton) }
     var soundUri by remember { mutableStateOf(rule.soundUri) }
     var volumePct by remember { mutableIntStateOf(rule.volumePct) }
     var escalate by remember { mutableStateOf(rule.escalateSec.toString()) }
@@ -306,6 +307,7 @@ private fun RuleEditor(
         durationSec = duration.toIntOrNull()?.coerceIn(5, 600) ?: 60,
         soundSec = sound.toIntOrNull()?.coerceIn(1, 60) ?: 3,
         autoPress = autoPress.trim(),
+        bigButton = bigButton.trim(),
         soundUri = soundUri,
         volumePct = volumePct,
         escalateSec = escalate.toIntOrNull()?.coerceIn(0, 300) ?: 5,
@@ -397,6 +399,13 @@ private fun RuleEditor(
             autoPress, { autoPress = it },
             label = { Text("Auto-press button first (regex, optional)") },
             supportingText = { Text("Pressed before alerting; the updated notification is what alerts. Never presses approve/allow/accept.") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            bigButton, { bigButton = it },
+            label = { Text("Big button on alert screen (regex, optional)") },
+            supportingText = { Text("Matching buttons are drawn large; the rest go small underneath. Blank = all the same size.") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -518,6 +527,7 @@ private fun Rule.summary(): String = listOfNotNull(
     channelId.ifBlank { null }?.let { "channel $it" },
     pattern.ifBlank { null }?.let { "matches \"$it\"" },
     autoPress.ifBlank { null }?.let { "auto-press \"$it\"" },
+    bigButton.ifBlank { null }?.let { "big button \"$it\"" },
     (if (vibration == Vibration.OFF) "no buzz" else "${vibration.label.lowercase()} buzz") +
         (if (escalateSec > 0) ", sound after ${escalateSec}s" else " + sound") + " at $volumePct%",
     "on screen ${durationSec}s",
