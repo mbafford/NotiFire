@@ -122,11 +122,18 @@ class AlertActivity : ComponentActivity() {
                             }
                         }
                         Spacer(Modifier.height(8.dp))
-                        Button(onClick = ::open, modifier = Modifier.fillMaxWidth().height(64.dp)) {
-                            Text(
-                                if (alert.contentIntent != null) "Open notification" else "Open ${alert.rule.appLabel}",
-                                style = MaterialTheme.typography.titleMedium,
-                            )
+                        if (alert.actions.isEmpty()) {
+                            // No buttons (Chase's sign-in request): opening it is the only action, so make it the big one.
+                            Button(onClick = ::open, modifier = Modifier.fillMaxWidth().height(96.dp)) {
+                                Text("Open ${alert.rule.appLabel}", style = MaterialTheme.typography.headlineSmall)
+                            }
+                        } else {
+                            Button(onClick = ::open, modifier = Modifier.fillMaxWidth().height(64.dp)) {
+                                Text(
+                                    if (alert.contentIntent != null) "Open notification" else "Open ${alert.rule.appLabel}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                            }
                         }
                         Spacer(Modifier.height(12.dp))
                         OutlinedButton(onClick = ::dismiss, modifier = Modifier.fillMaxWidth().height(56.dp)) {

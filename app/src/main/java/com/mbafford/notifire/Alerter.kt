@@ -61,8 +61,8 @@ object Alerter {
         /** The profile the source notification came from (a work profile app is in another user). */
         val user: UserHandle = Process.myUserHandle(),
     ) {
-        /** A request is waiting: the notification still has buttons to press. */
-        val waiting get() = actions.isNotEmpty()
+        /** The notification had buttons when the alert started (a request with Approve/Deny style answers). */
+        val hasButtons get() = actions.isNotEmpty()
     }
 
     /** Compose state, so the alert screen redraws when the notification updates. */
@@ -94,7 +94,7 @@ object Alerter {
         active = a.copy(title = title, text = text, contentIntent = contentIntent, actions = actions)
         Log.i("NotiFire", "alert updated, buttons=${actions.map { it.first }}")
         // A request whose buttons went away was answered (OneLogin reposts "approved" with none).
-        if (a.waiting && actions.isEmpty()) {
+        if (a.hasButtons && actions.isEmpty()) {
             Log.i("NotiFire", "request answered (buttons gone); closing alert")
             appCtx?.let(::stop)
             return
@@ -108,7 +108,7 @@ object Alerter {
     private fun timedOut() {
         val a = active ?: return
         val app = appCtx ?: return
-        if (a.waiting) {
+        if (stillWaiting(a)) {
             Log.i("NotiFire", "time up but request still waiting; keeping alert")
             stopSound(app)
             return
@@ -171,10 +171,19 @@ object Alerter {
     private val reshow = Runnable {
         val app = appCtx ?: return@Runnable
         val a = active ?: return@Runnable
-        val sbn = AlertListener.current(a.key)
-        if (sbn == null || sbn.notification.actions.isNullOrEmpty()) return@Runnable stop(app)
+        if (!stillWaiting(a)) return@Runnable stop(app)
         Log.i("NotiFire", "request still waiting ${RESHOW_AFTER_MS / 1000}s after hand-off; showing the alert again")
         showAgain(app)
+    }
+
+    /**
+     * The request is still in the shade: the source notification is there and, if it had
+     * buttons, still has them. A notification without buttons (Chase's "Trying to sign in? Tap
+     * to respond.") counts as waiting until it goes away.
+     */
+    private fun stillWaiting(a: Active): Boolean {
+        val sbn = AlertListener.current(a.key) ?: return false
+        return !a.hasButtons || !sbn.notification.actions.isNullOrEmpty()
     }
 
     private fun showAgain(app: Context) {
