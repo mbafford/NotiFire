@@ -1,5 +1,6 @@
 package com.mbafford.notifire
 
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,12 +8,16 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.LauncherApps
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.UserHandle
 import android.os.SystemClock
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
@@ -26,8 +31,12 @@ import androidx.compose.runtime.setValue
 
 /**
  * Plays a short burst on the alarm stream (which silent mode and most DND settings leave alone)
- * and shows a full-screen alert over the lock screen. The alert stays up until the rule's time
- * runs out, the source notification goes away, or it is stopped/opened.
+ * and shows a full-screen alert over the lock screen.
+ *
+ * While the source notification still has buttons (a request is waiting), the alert stays up
+ * until the notification goes away or loses its buttons, or the user presses Stop: either the
+ * app's own screen or this alert should always be showing. Notifications without buttons
+ * close after the rule's time, as before.
  */
 object Alerter {
     private const val CHANNEL = "alerts"
@@ -35,7 +44,9 @@ object Alerter {
     private const val NOTIF_ID = 1
     private const val REALERT_AFTER_MS = 2 * 60_000L
     private const val AUTO_PRESS_WAIT_MS = 4_000L
-    private const val CLOSE_AFTER_PRESS_MS = 5_000L
+    private const val CHECK_SCREEN_MS = 1_500L
+    private const val CHECK_BACKGROUND_MS = 8_000L
+    private const val RESHOW_AFTER_MS = 30_000L
 
     data class Active(
         val rule: Rule,
@@ -47,7 +58,12 @@ object Alerter {
         val contentIntent: PendingIntent?,
         /** The notification's own buttons (label to what pressing it sends), minus reply boxes. */
         val actions: List<Pair<String, PendingIntent>> = emptyList(),
-    )
+        /** The profile the source notification came from (a work profile app is in another user). */
+        val user: UserHandle = Process.myUserHandle(),
+    ) {
+        /** A request is waiting: the notification still has buttons to press. */
+        val waiting get() = actions.isNotEmpty()
+    }
 
     /** Compose state, so the alert screen redraws when the notification updates. */
     var active: Active? by mutableStateOf(null)
@@ -60,8 +76,9 @@ object Alerter {
     private var appCtx: Context? = null
     private var ringtone: Ringtone? = null
     private var savedAlarmVolume: Int? = null
-    private val alertedAt = mutableMapOf<String, Long>()
-    private val timeout = Runnable { appCtx?.let(::stop) }
+    /** Per notification key: what we last alerted on and when (see [shouldAlert]). */
+    private val alertedSig = mutableMapOf<String, Pair<String, Long>>()
+    private val timeout = Runnable { timedOut() }
     private val soundDone = Runnable { appCtx?.let(::stopSound) }
     private val escalate = Runnable { escalateNow() }
     private val autoPressedAt = mutableMapOf<String, Long>()
@@ -76,14 +93,121 @@ object Alerter {
         handler.removeCallbacks(timeout)
         active = a.copy(title = title, text = text, contentIntent = contentIntent, actions = actions)
         Log.i("NotiFire", "alert updated, buttons=${actions.map { it.first }}")
+        // A request whose buttons went away was answered (OneLogin reposts "approved" with none).
+        if (a.waiting && actions.isEmpty()) {
+            Log.i("NotiFire", "request answered (buttons gone); closing alert")
+            appCtx?.let(::stop)
+            return
+        }
+        alertedSig[key] = signature(title, text, actions) to SystemClock.elapsedRealtime()
         handler.postDelayed(timeout, a.rule.durationSec * 1000L)
     }
 
-    /** After a button press, close unless the notification updates or goes away first. */
-    fun closeSoon() {
-        handler.removeCallbacks(timeout)
-        handler.postDelayed(timeout, CLOSE_AFTER_PRESS_MS)
+    /** The rule's time is up (or the short wait after a press): close, unless a request is still waiting. */
+    @Synchronized
+    private fun timedOut() {
+        val a = active ?: return
+        val app = appCtx ?: return
+        if (a.waiting) {
+            Log.i("NotiFire", "time up but request still waiting; keeping alert")
+            stopSound(app)
+            return
+        }
+        stop(app)
     }
+
+    /**
+     * A button on the alert was pressed (and the alert screen closed). Judge it by the source
+     * notification: after a moment, if it's gone or has no buttons, the request was answered;
+     * if it's still there with buttons (or came straight back), tap the notification so the app
+     * opens. OneLogin's Accept on a push that arrived while the phone was locked opens a screen
+     * that closes itself at once; tapping its notification opens the request screen that works.
+     * A button that opens a screen is judged after [CHECK_SCREEN_MS]; a background one after
+     * [CHECK_BACKGROUND_MS], since OneLogin's background Accept takes ~4s to update.
+     */
+    @Synchronized
+    fun pressed(ctx: Context, label: String, opensScreen: Boolean) {
+        val a = active ?: return
+        stopSound(ctx.applicationContext)
+        handler.removeCallbacks(timeout)
+        handler.removeCallbacks(reshow)
+        verifying = a.key
+        handler.postDelayed({ verify(label) }, if (opensScreen) CHECK_SCREEN_MS else CHECK_BACKGROUND_MS)
+    }
+
+    /** The user opened the app or notification from the alert: come back later only if still waiting. */
+    @Synchronized
+    fun handedOff(ctx: Context) {
+        stopSound(ctx.applicationContext)
+        handler.removeCallbacks(timeout)
+        handler.removeCallbacks(reshow)
+        handler.postDelayed(reshow, RESHOW_AFTER_MS)
+    }
+
+    @Synchronized
+    private fun verify(label: String) {
+        val key = verifying ?: return
+        verifying = null
+        val app = appCtx ?: return
+        val sbn = AlertListener.current(key)
+        if (sbn == null || sbn.notification.actions.isNullOrEmpty()) {
+            Log.i("NotiFire", "\"$label\" worked: notification ${if (sbn == null) "gone" else "has no buttons"}")
+            stop(app)
+            return
+        }
+        val tap = sbn.notification.contentIntent
+        if (active?.rule?.screenButton != ScreenButton.OPEN_NOTIFICATION || tap == null) {
+            Log.i("NotiFire", "\"$label\" didn't answer the request; showing the alert again")
+            showAgain(app)
+            return
+        }
+        val sent = runCatching { tap.send(app, 0, null, null, null, null, backgroundStartOptions()) }
+            .onFailure { Log.w("NotiFire", "tapping the notification failed", it) }.isSuccess
+        Log.i("NotiFire", "\"$label\" didn't answer the request; tapped the notification: sent=$sent")
+        if (sent) handler.postDelayed(reshow, RESHOW_AFTER_MS) else showAgain(app)
+    }
+
+    /** Still waiting long after a hand-off: put the alert back (quietly). */
+    private val reshow = Runnable {
+        val app = appCtx ?: return@Runnable
+        val a = active ?: return@Runnable
+        val sbn = AlertListener.current(a.key)
+        if (sbn == null || sbn.notification.actions.isNullOrEmpty()) return@Runnable stop(app)
+        Log.i("NotiFire", "request still waiting ${RESHOW_AFTER_MS / 1000}s after hand-off; showing the alert again")
+        showAgain(app)
+    }
+
+    private fun showAgain(app: Context) {
+        runCatching {
+            app.startActivity(Intent(app, AlertActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { Log.w("NotiFire", "showing the alert again failed", it) }
+    }
+
+    /** We hold "display over other apps", which lets us start activities (and PendingIntents) from the background. */
+    private fun backgroundStartOptions() = ActivityOptions.makeBasic().apply {
+        if (Build.VERSION.SDK_INT >= 36) {
+            setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS)
+        } else {
+            @Suppress("DEPRECATION")
+            setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+        }
+    }.toBundle()
+
+    /**
+     * Launch the source app's main screen in the profile the notification came from. A work
+     * profile app (OneLogin in Island) is a separate install from the personal one, so this
+     * goes through LauncherApps, which may start activities in our own profiles.
+     */
+    fun launchApp(ctx: Context, alert: Active): Boolean = runCatching {
+        val la = ctx.getSystemService(LauncherApps::class.java)
+        val main = la.getActivityList(alert.rule.pkg, alert.user).firstOrNull()
+            ?: error("no launcher activity for ${alert.rule.pkg} in ${alert.user}")
+        la.startMainActivity(main.componentName, alert.user, null, backgroundStartOptions())
+        Log.i("NotiFire", "opened ${main.componentName.flattenToShortString()} in ${alert.user}")
+    }.onFailure { Log.w("NotiFire", "opening ${alert.rule.pkg} in ${alert.user} failed", it) }.isSuccess
+
+    /** Key of the notification whose button was just pressed, until [verify] runs. */
+    private var verifying: String? = null
 
     /** True the first time a notification is auto-pressed, so we never loop pressing it. */
     @Synchronized
@@ -113,15 +237,32 @@ object Alerter {
         pendingAlerts.remove(key)?.let(handler::removeCallbacks)
     }
 
-    /** Apps re-post the same notification on updates; only alert once per key every couple of minutes. */
+    /**
+     * Apps re-post the same notification on updates; don't alert twice for the same thing.
+     * A notification with buttons is a request: alert again whenever its buttons are new
+     * (OneLogin reuses one notification id for every request, with fresh buttons each time),
+     * but not for a re-post of the same request. One without buttons alerts once per key
+     * every couple of minutes, so a request's "approved" follow-up doesn't ring.
+     */
     @Synchronized
-    fun shouldAlert(key: String): Boolean {
+    fun shouldAlert(key: String, title: String, text: String, actions: List<Pair<String, PendingIntent>>): Boolean {
         val now = SystemClock.elapsedRealtime()
-        alertedAt.values.removeAll { now - it > REALERT_AFTER_MS }
-        if (key in alertedAt) return false
-        alertedAt[key] = now
-        return true
+        alertedSig.values.removeAll { now - it.second > REALERT_AFTER_MS }
+        val sig = signature(title, text, actions)
+        val last = alertedSig[key]
+        val again = when {
+            last == null -> true
+            actions.isEmpty() -> false
+            else -> last.first != sig
+        }
+        if (again) alertedSig[key] = sig to now
+        else Log.i("NotiFire", "already alerted on this version of $key; not alerting again")
+        return again
     }
+
+    private fun signature(title: String, text: String, actions: List<Pair<String, PendingIntent>>) =
+        if (actions.isEmpty()) "text:$title\n$text"
+        else "buttons:" + actions.joinToString { (label, pi) -> "$label@${pi.hashCode()}" }
 
     @Synchronized
     fun start(
@@ -133,11 +274,12 @@ object Alerter {
         contentIntent: PendingIntent? = null,
         actions: List<Pair<String, PendingIntent>> = emptyList(),
         silent: Boolean = Store.silentTestActive(ctx),
+        user: UserHandle = Process.myUserHandle(),
     ) {
         val app = ctx.applicationContext
         stop(app)
         appCtx = app
-        active = Active(rule, key, title, text, silent, contentIntent, actions)
+        active = Active(rule, key, title, text, silent, contentIntent, actions, user)
         Log.i("NotiFire", "alert rule=${rule.id} pkg=${rule.pkg} silent=$silent escalateSec=${rule.escalateSec}")
 
         // Vibrate first. If nothing is pressed within escalateSec, vibrate again and play the sound.
@@ -208,7 +350,8 @@ object Alerter {
     @Synchronized
     fun sourceRemoved(ctx: Context, key: String) {
         cancelPendingAlert(key)
-        if (key == active?.key) stop(ctx.applicationContext)
+        // Right after a press, let verify() decide: the notification may come straight back.
+        if (key == active?.key && key != verifying) stop(ctx.applicationContext)
     }
 
     /** Ends the sound and vibration (and any pending escalation) but leaves the alert on screen. */
@@ -228,6 +371,8 @@ object Alerter {
     @Synchronized
     fun stop(ctx: Context) {
         handler.removeCallbacks(timeout)
+        handler.removeCallbacks(reshow)
+        verifying = null
         stopSound(ctx)
         val wasActive = active != null
         active = null

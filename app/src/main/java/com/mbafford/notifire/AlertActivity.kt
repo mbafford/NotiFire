@@ -28,7 +28,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -74,6 +77,14 @@ class AlertActivity : ComponentActivity() {
                             textAlign = TextAlign.Center,
                             maxLines = 6,
                         )
+                        status?.let {
+                            Text(
+                                it,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
                         if (alert.silent) Text(
                             "Silent test",
                             color = MaterialTheme.colorScheme.primary,
@@ -138,25 +149,34 @@ class AlertActivity : ComponentActivity() {
     }
 
     /**
-     * Do what tapping the source notification would have done. Falls back to launching the
-     * app if the notification has no tap action or it can't be sent (e.g. already cancelled).
+     * Do what tapping the source notification would have done (falling back to the app's
+     * main screen), then get out of the way. If the request is still waiting a while later,
+     * the alert comes back (see [Alerter.handedOff]).
      */
-    private fun open() = afterUnlock(close = true) {
+    private fun open() = afterUnlock(close = false) {
         val alert = Alerter.active ?: return@afterUnlock
-        if (alert.contentIntent == null || !send(alert.contentIntent, "content")) {
-            packageManager.getLaunchIntentForPackage(alert.rule.pkg)?.let(::startActivity)
-        }
+        if (alert.contentIntent == null || !send(alert.contentIntent, "content")) Alerter.launchApp(this, alert)
+        Alerter.handedOff(this)
+        finish()
     }
 
     /**
-     * Press one of the source notification's buttons, e.g. a two-factor app's Approve. The alert stays up
-     * briefly: if the app swaps in new buttons they appear here; if it removes the
-     * notification, the alert closes.
+     * Press one of the source notification's buttons, e.g. a two-factor app's Approve, then
+     * get out of the way. Whether it worked is judged by the notification, not by any screen:
+     * if it goes away or loses its buttons the request was answered; if it's still there,
+     * Alerter taps the notification so the app opens (see [Alerter.pressed]). No flashing
+     * back and forth: the alert only returns if the request is still waiting much later.
      */
     private fun press(label: String, pi: PendingIntent) = afterUnlock(close = false) {
-        send(pi, "action \"$label\"")
-        Alerter.closeSoon()
+        if (!send(pi, "action \"$label\"" + if (pi.isActivity) " (opens a screen)" else "")) {
+            status = "Couldn't press $label. Try Open notification."
+            return@afterUnlock
+        }
+        Alerter.pressed(this, label, opensScreen = pi.isActivity)
+        finish()
     }
+
+    private var status by mutableStateOf<String?>(null)
 
     /**
      * Always unlock first (fingerprint/face/PIN prompt), so the alert can't be used to
@@ -172,18 +192,19 @@ class AlertActivity : ComponentActivity() {
         })
     }
 
-    private fun send(pi: PendingIntent, what: String): Boolean {
-        // We're the visible activity, so we may let the other app's activity start.
-        val options = ActivityOptions.makeBasic().apply {
-            if (Build.VERSION.SDK_INT >= 36) {
-                setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE)
-            } else {
-                @Suppress("DEPRECATION")
-                setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-            }
+    /** We're the visible activity, so we may let the other app's activity start. */
+    private fun visibleStartOptions(): Bundle = ActivityOptions.makeBasic().apply {
+        if (Build.VERSION.SDK_INT >= 36) {
+            setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE)
+        } else {
+            @Suppress("DEPRECATION")
+            setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
         }
+    }.toBundle()
+
+    private fun send(pi: PendingIntent, what: String): Boolean {
         return runCatching {
-            pi.send(this, 0, null, null, null, null, options.toBundle())
+            pi.send(this, 0, null, null, null, null, visibleStartOptions())
             Log.i("NotiFire", "sent $what for ${pi.creatorPackage}")
         }.onFailure { Log.w("NotiFire", "sending $what failed", it) }.isSuccess
     }

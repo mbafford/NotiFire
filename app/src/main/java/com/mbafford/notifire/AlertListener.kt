@@ -8,7 +8,20 @@ import android.util.Log
 
 class AlertListener : NotificationListenerService() {
 
+    companion object {
+        @Volatile private var instance: AlertListener? = null
+
+        /** The source notification as it is now, or null if it's gone (or the listener isn't connected). */
+        fun current(key: String): StatusBarNotification? =
+            runCatching { instance?.getActiveNotifications(arrayOf(key))?.firstOrNull() }.getOrNull()
+    }
+
+    override fun onListenerDisconnected() {
+        instance = null
+    }
+
     override fun onListenerConnected() {
+        instance = this
         if (!Store.captureActive(this)) Store.pruneRecent(this)
         // Seed the recent list with whatever is already showing (from apps we care about).
         activeNotifications?.forEach { record(it) }
@@ -19,6 +32,10 @@ class AlertListener : NotificationListenerService() {
         val actions = sbn.notification.actions.orEmpty()
             .filter { it.remoteInputs.isNullOrEmpty() && it.actionIntent != null }
             .map { it.title.toString() to it.actionIntent }
+        // Some apps (OneLogin) post different kinds of button depending on lock state; log which.
+        Log.i("NotiFire", "posted ${sbn.packageName} buttons=" + actions.joinToString { (label, pi) ->
+            "$label:" + when { pi.isActivity -> "activity"; pi.isBroadcast -> "broadcast"; pi.isService -> "service"; else -> "other" }
+        })
 
         // The notification we're already alerting on changed (e.g. new buttons): refresh the alert.
         if (Alerter.isActive(sbn.key)) {
@@ -28,8 +45,8 @@ class AlertListener : NotificationListenerService() {
 
         val rule = Store.rules(this).firstOrNull { it.matches(seen) } ?: return
         val alert = {
-            if (Alerter.shouldAlert(sbn.key)) {
-                Alerter.start(this, rule, sbn.key, seen.title, seen.text, sbn.notification.contentIntent, actions)
+            if (Alerter.shouldAlert(sbn.key, seen.title, seen.text, actions)) {
+                Alerter.start(this, rule, sbn.key, seen.title, seen.text, sbn.notification.contentIntent, actions, user = sbn.user)
             }
         }
 

@@ -30,6 +30,8 @@ data class Rule(
     val vibration: Vibration = Vibration.LONG,
     /** Regex for the alert screen's big button(s), e.g. "approve"; the other buttons go small underneath. */
     val bigButton: String = "",
+    /** What to do when a pressed button opens a screen in the app and that screen closes by itself. */
+    val screenButton: ScreenButton = ScreenButton.OPEN_NOTIFICATION,
 ) {
     /** The sound to play, or null for none. */
     fun sound(ctx: Context): Uri? = when (soundUri) {
@@ -68,6 +70,7 @@ data class Rule(
         .put("volumePct", volumePct).put("escalateSec", escalateSec)
         .put("vibration", vibration.name.lowercase())
         .put("bigButton", bigButton)
+        .put("screenButton", screenButton.key)
 
     companion object {
         fun fromJson(o: JSONObject) = Rule(
@@ -85,6 +88,7 @@ data class Rule(
             escalateSec = o.optInt("escalateSec", 5),
             vibration = Vibration.parse(o.optString("vibration")),
             bigButton = o.optString("bigButton"),
+            screenButton = ScreenButton.parse(o.optString("screenButton")),
         )
 
         const val NO_SOUND = "none"
@@ -120,6 +124,22 @@ enum class Vibration(val label: String, val timings: LongArray, val repeat: Int)
 
     companion object {
         fun parse(s: String) = entries.firstOrNull { it.name.equals(s, ignoreCase = true) } ?: LONG
+    }
+}
+
+/**
+ * What to do when a button pressed on the alert didn't answer the request: the notification
+ * is still there with its buttons (OneLogin's Accept on pushes that arrive while the phone is
+ * locked opens a screen that closes itself; tapping the notification opens one that works).
+ */
+enum class ScreenButton(val key: String, val label: String) {
+    /** Tap the notification so the app opens (what Open notification does); what works for OneLogin. */
+    OPEN_NOTIFICATION("open", "Tap the notification"),
+    /** Show the alert again instead. */
+    PRESS("press", "Show the alert again");
+
+    companion object {
+        fun parse(s: String) = entries.firstOrNull { it.key.equals(s, ignoreCase = true) } ?: OPEN_NOTIFICATION
     }
 }
 

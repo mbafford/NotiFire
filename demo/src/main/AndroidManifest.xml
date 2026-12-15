@@ -20,6 +20,17 @@
             </intent-filter>
         </activity>
 
+        <!-- OneLogin-style request (kind=broken): the broken Accept screen and the working request screen. -->
+        <activity
+            android:name=".BrokenAcceptActivity"
+            android:exported="false"
+            android:excludeFromRecents="true" />
+        <activity
+            android:name=".RequestActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:label="Uno request" />
+
         <receiver
             android:name=".ActionReceiver"
             android:exported="false" />

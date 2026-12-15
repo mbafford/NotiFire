@@ -26,7 +26,8 @@ I built it because two-factor push approvals arrive while my phone is on silent,
 - **Full-screen alert.** It wakes the screen and appears over the lock screen, or over the app you're using. It shows the notification's title, text and **buttons**, plus *Open* (does what tapping the notification does) and *Stop*. A rule can name the button that matters (a regex such as `approve`): it is drawn big, and the other buttons go small underneath, so the one you want is hard to miss and the rest are hard to hit by accident.
 - **Every button asks for an unlock first.** Fingerprint, face or PIN is required before NotiFire presses anything, so nobody holding your locked phone can approve a login.
 - **Auto-press** for two-step notifications. Some two-factor apps' first push only has a "Tap To View Actions" button. A rule can press that button automatically, stay quiet, and alert on the updated notification that has *Approve* and *Deny*. Auto-press never presses buttons labeled approve, allow, accept, confirm, grant, yes or verify.
-- **The alert follows the notification.** If the source notification is updated, the alert shows the new version; if it's dismissed (say you approved on your watch), the alert closes.
+- **The alert follows the notification.** If the source notification is updated, the alert shows the new version; if it's dismissed or loses its buttons (say you approved on your watch), the alert closes. While a request is still waiting (the notification has buttons), the alert stays up past the rule's time; only the sound stops. A new request alerts even if the app reuses the same notification, as long as its buttons are new.
+- **Presses are checked against the notification.** After you press a button, the alert gets out of the way. A moment later (1.5 s for a button that opens a screen, 8 s for one that works in the background) NotiFire looks at the notification: gone or without buttons means it worked. If it's still there, NotiFire taps the notification so the app opens, or (per rule) shows the alert again. If the request is still waiting 30 s after that, the alert comes back. This is for apps whose buttons don't always work: OneLogin's *Accept*, on a push that arrived while the phone was locked, opens a screen that closes itself at once, while tapping the notification opens a request screen that works.
 - **Test buttons** in the rule editor: *Test* runs a real alert (vibration and sound) with the unsaved settings; *Silent test* runs it at zero volume with no vibration.
 - **Silent test mode** for 10 minutes: alerts still run all the way through, at zero volume with no vibration. It turns itself off.
 - **Only looks at apps you have rules for.** Notifications from other apps are dropped immediately, without being read or stored. To set up a rule for a new app, turn on **capture mode**: for 10 minutes NotiFire records notifications from every app so you can tap one to start a rule. When capture ends, entries from apps without a rule are deleted.
@@ -109,6 +110,7 @@ adb shell "run-as com.mbafford.notifire sh -c 'cat > files/rules.json'" < rules.
     "pattern": "",
     "autoPress": "tap to view actions",
     "bigButton": "approve",
+    "screenButton": "open",
     "soundUri": "",
     "volumePct": 30,
     "soundSec": 3,
@@ -120,17 +122,18 @@ adb shell "run-as com.mbafford.notifire sh -c 'cat > files/rules.json'" < rules.
 ]
 ```
 
-`soundUri`: blank means the default alarm, `"none"` means no sound, anything else is a `content://` URI from the picker. `soundSec` only cuts off long sounds; every sound plays once. `escalateSec` is how long the alert only vibrates before the sound plays (0 = sound right away). `vibration` is `off`, `short`, `long` (default) or `continuous` (keeps buzzing until you press something or the sound ends). `bigButton` is a regex on button labels: matching buttons are drawn big on the alert screen and the others small; blank (or no match) means all buttons are the same size.
+`soundUri`: blank means the default alarm, `"none"` means no sound, anything else is a `content://` URI from the picker. `soundSec` only cuts off long sounds; every sound plays once. `escalateSec` is how long the alert only vibrates before the sound plays (0 = sound right away). `vibration` is `off`, `short`, `long` (default) or `continuous` (keeps buzzing until you press something or the sound ends). `bigButton` is a regex on button labels: matching buttons are drawn big on the alert screen and the others small; blank (or no match) means all buttons are the same size. `screenButton` is what to do when a pressed button didn't answer the request (the notification is still there with buttons): `open` (default) taps the notification so the app opens; `press` shows the alert again.
 
 ## Demo app: Uno
 
-`demo/` is a tiny stand-in two-factor app for testing without a real push. It copies a common two-step flow: first a "Tap To View Actions" notification, which, once pressed, updates to *Approve* / *Deny*.
+`demo/` is a tiny stand-in two-factor app for testing without a real push. `login` copies a common two-step flow: first a "Tap To View Actions" notification, which, once pressed, updates to *Approve* / *Deny*. `broken` copies OneLogin on a locked phone: *Accept* opens a screen that closes itself and does nothing, while tapping the notification opens a working Approve / Deny screen (which also fails if opened within a second of the broken one); every request reuses one notification, and answering re-posts it without buttons.
 
 ```bash
 ./gradlew :demo:assembleDebug
 adb install -r demo/build/outputs/apk/debug/demo-debug.apk
 adb shell pm grant com.mbafford.notifire.demo android.permission.POST_NOTIFICATIONS
 adb shell am start -n com.mbafford.notifire.demo/.PostActivity --es kind login     # login request
+adb shell am start -n com.mbafford.notifire.demo/.PostActivity --es kind broken    # OneLogin-style request
 adb shell am start -n com.mbafford.notifire.demo/.PostActivity --es kind message   # ordinary message
 ```
 

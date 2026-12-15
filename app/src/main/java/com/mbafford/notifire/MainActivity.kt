@@ -287,6 +287,7 @@ private fun RuleEditor(
     var sound by remember { mutableStateOf(rule.soundSec.toString()) }
     var autoPress by remember { mutableStateOf(rule.autoPress) }
     var bigButton by remember { mutableStateOf(rule.bigButton) }
+    var screenButton by remember { mutableStateOf(rule.screenButton) }
     var soundUri by remember { mutableStateOf(rule.soundUri) }
     var volumePct by remember { mutableIntStateOf(rule.volumePct) }
     var escalate by remember { mutableStateOf(rule.escalateSec.toString()) }
@@ -308,6 +309,7 @@ private fun RuleEditor(
         soundSec = sound.toIntOrNull()?.coerceIn(1, 60) ?: 3,
         autoPress = autoPress.trim(),
         bigButton = bigButton.trim(),
+        screenButton = screenButton,
         soundUri = soundUri,
         volumePct = volumePct,
         escalateSec = escalate.toIntOrNull()?.coerceIn(0, 300) ?: 5,
@@ -408,6 +410,19 @@ private fun RuleEditor(
             supportingText = { Text("Matching buttons are drawn large; the rest go small underneath. Blank = all the same size.") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
+        )
+        Text("If the request is still there after a button press", modifier = Modifier.padding(top = 8.dp))
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ScreenButton.entries.forEach { m ->
+                FilterChip(selected = screenButton == m, onClick = { screenButton = m }, label = { Text(m.label) })
+            }
+        }
+        Text(
+            "Judged by the notification: if it goes away or loses its buttons, the press worked. " +
+                "If not (OneLogin's Accept when the phone was locked), tap the notification so the app opens, " +
+                "or show the alert again.",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp),
         )
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
             Switch(enabled, onCheckedChange = { enabled = it })
