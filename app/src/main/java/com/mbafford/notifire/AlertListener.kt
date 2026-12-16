@@ -37,6 +37,22 @@ class AlertListener : NotificationListenerService() {
             "$label:" + when { pi.isActivity -> "activity"; pi.isBroadcast -> "broadcast"; pi.isService -> "service"; else -> "other" }
         })
 
+        // A text-message code rule: the code, or a note that Android hid the message from us.
+        val codeRule = Store.rules(this).firstOrNull { it.showCode && it.matches(seen) }
+        val code = codeRule?.let { Codes.find(seen.codeText) }
+        if (codeRule != null) {
+            val redacted = code == null && Codes.isRedacted(seen.matchText)
+            Log.i("NotiFire", "text code from ${sbn.packageName}: " +
+                when { code != null -> "found (${code.length} chars)"; redacted -> "hidden by Android (grant RECEIVE_SENSITIVE_NOTIFICATIONS)"; else -> "none" })
+            // Some senders text the same code from two numbers at once (EDerm): one alert is enough.
+            if (code != null && Alerter.active?.code == code && !Alerter.isActive(sbn.key)) {
+                Log.i("NotiFire", "same code already on screen; not alerting again")
+                return
+            }
+            // A new message in the same conversation is a new alert, not an update of the old one.
+            if (code != null && Alerter.isActive(sbn.key) && Alerter.active?.code != code) Alerter.stop(this)
+        }
+
         // The notification we're already alerting on changed (e.g. new buttons): refresh the alert.
         if (Alerter.isActive(sbn.key)) {
             Alerter.update(sbn.key, seen.title, seen.text, sbn.notification.contentIntent, actions)
@@ -45,8 +61,11 @@ class AlertListener : NotificationListenerService() {
 
         val rule = Store.rules(this).firstOrNull { it.matches(seen) } ?: return
         val alert = {
-            if (Alerter.shouldAlert(sbn.key, seen.title, seen.text, actions)) {
-                Alerter.start(this, rule, sbn.key, seen.title, seen.text, sbn.notification.contentIntent, actions, user = sbn.user)
+            // Code alerts are judged by the code: a conversation's notification keeps its buttons.
+            val sig = if (rule.showCode) "code:${code ?: seen.matchText}" else null
+            if (Alerter.shouldAlert(sbn.key, seen.title, seen.text, actions, sig)) {
+                val text = if (rule.showCode && seen.latest.isNotBlank()) seen.latest else seen.text
+                Alerter.start(this, rule, sbn.key, seen.title, text, sbn.notification.contentIntent, actions, user = sbn.user, code = code)
             }
         }
 
@@ -72,12 +91,26 @@ class AlertListener : NotificationListenerService() {
         Alerter.sourceRemoved(this, sbn.key)
     }
 
+    private fun hasChildren(summary: StatusBarNotification): Boolean = runCatching {
+        activeNotifications.orEmpty().any {
+            it.key != summary.key && it.groupKey == summary.groupKey &&
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0
+        }
+    }.getOrDefault(true)
+
     private fun record(sbn: StatusBarNotification): Seen? {
         if (sbn.packageName == packageName) return null
         // Apps without a rule are ignored outright unless capture mode is on.
         if (!Store.wanted(this, sbn.packageName)) return null
-        if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
-        return sbn.toSeen(this).also { Store.addRecent(this, it) }
+        // A group summary usually repeats its children, so skip it, unless it's alone: Ally posts its
+        // login request as a summary with no children.
+        if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 && hasChildren(sbn)) return null
+        val seen = sbn.toSeen(this)
+        // Code rules (a texting app): keep only messages with a code, not everyone's texts.
+        val rules = Store.rules(this).filter { it.enabled && it.pkg == sbn.packageName }
+        val codesOnly = rules.isNotEmpty() && rules.all { it.showCode } && !Store.captureActive(this)
+        if (codesOnly && Codes.find(seen.codeText) == null && !Codes.isRedacted(seen.matchText)) return null
+        return seen.also { Store.addRecent(this, it) }
     }
 }
 
@@ -91,7 +124,11 @@ fun StatusBarNotification.toSeen(ctx: Context): Seen {
         e.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
     ).filter { it.isNotBlank() }.joinToString("\n")
     val actions = notification.actions.orEmpty().map { it.title.toString() }
-    return Seen(packageName, appLabel(ctx, packageName), notification.channelId.orEmpty(), title, text, postTime, actions)
+    // Text messages come as MessagingStyle: the last message is the one that just arrived.
+    val latest = e.getParcelableArray(Notification.EXTRA_MESSAGES, android.os.Parcelable::class.java)
+        ?.let { Notification.MessagingStyle.Message.getMessagesFromBundleArray(it) }
+        ?.lastOrNull()?.text?.toString().orEmpty()
+    return Seen(packageName, appLabel(ctx, packageName), notification.channelId.orEmpty(), title, text, postTime, actions, latest)
 }
 
 fun appLabel(ctx: Context, pkg: String): String = runCatching {

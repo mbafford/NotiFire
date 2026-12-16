@@ -4,6 +4,10 @@ import android.app.Activity
 import android.app.ActivityOptions
 import android.app.KeyguardManager
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.os.PersistableBundle
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -28,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
@@ -71,7 +78,10 @@ class AlertActivity : ComponentActivity() {
                             style = MaterialTheme.typography.headlineMedium,
                             textAlign = TextAlign.Center,
                         )
-                        if (alert.text.isNotBlank()) Text(
+                        // A code alert hides the message (it has the code in it) until the code may be shown.
+                        val showCodeNow = alert.rule.codeOnLockScreen || unlocked
+                        if (alert.rule.showCode) CodeBlock(alert, showCodeNow)
+                        if (alert.text.isNotBlank() && (!alert.rule.showCode || showCodeNow)) Text(
                             alert.text,
                             style = MaterialTheme.typography.bodyLarge,
                             textAlign = TextAlign.Center,
@@ -92,7 +102,9 @@ class AlertActivity : ComponentActivity() {
                         )
                         Spacer(Modifier.height(48.dp))
                         val (big, small) = alert.actions.partition { alert.rule.isBigButton(it.first) }
-                        if (big.isEmpty()) {
+                        if (alert.rule.showCode) {
+                            CodeButtons(alert, showCodeNow)
+                        } else if (big.isEmpty()) {
                             // No big-button rule (or nothing matched): every button full width, as before.
                             alert.actions.forEach { (label, pi) ->
                                 FilledTonalButton(
@@ -122,7 +134,11 @@ class AlertActivity : ComponentActivity() {
                             }
                         }
                         Spacer(Modifier.height(8.dp))
-                        if (alert.actions.isEmpty()) {
+                        if (alert.rule.showCode) {
+                            Button(onClick = ::open, modifier = Modifier.fillMaxWidth().height(64.dp)) {
+                                Text("Open ${alert.rule.appLabel}", style = MaterialTheme.typography.titleMedium)
+                            }
+                        } else if (alert.actions.isEmpty()) {
                             // No buttons (Chase's sign-in request): opening it is the only action, so make it the big one.
                             Button(onClick = ::open, modifier = Modifier.fillMaxWidth().height(96.dp)) {
                                 Text("Open ${alert.rule.appLabel}", style = MaterialTheme.typography.headlineSmall)
@@ -143,6 +159,80 @@ class AlertActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    @Composable
+    private fun CodeBlock(alert: Alerter.Active, showCodeNow: Boolean) {
+        val code = alert.code
+        Spacer(Modifier.height(24.dp))
+        when {
+            code == null -> Text(
+                "Android hid this message from NotiFire, so the code can't be shown. " +
+                    "NotiFire's home screen says how to allow it. For now, open ${alert.rule.appLabel}.",
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
+            )
+            showCodeNow -> Text(
+                Codes.pretty(code),
+                style = MaterialTheme.typography.displayLarge,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            else -> {
+                Text(
+                    "• ".repeat(code.length).trim(),
+                    style = MaterialTheme.typography.displayMedium,
+                    textAlign = TextAlign.Center,
+                )
+                Text("Unlock to see the code", style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+
+    @Composable
+    private fun CodeButtons(alert: Alerter.Active, showCodeNow: Boolean) {
+        val code = alert.code
+        if (code != null) {
+            Button(
+                onClick = { afterUnlock(close = false) { unlocked = true; if (showCodeNow) copy(code) } },
+                modifier = Modifier.fillMaxWidth().height(96.dp).padding(bottom = 12.dp),
+            ) {
+                Text(if (showCodeNow) "Copy code" else "Unlock to see code", style = MaterialTheme.typography.headlineSmall)
+            }
+        }
+        // The app's own buttons (Mark as read), minus any copy button of its own, which ours replaces.
+        val own = alert.actions.filterNot { (label, _) ->
+            label.isBlank() || label.contains("copy", ignoreCase = true) || (code != null && label.filter(Char::isLetterOrDigit).contains(code))
+        }
+        own.chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { (label, pi) ->
+                    FilledTonalButton(onClick = { press(label, pi) }, modifier = Modifier.weight(1f).height(48.dp)) {
+                        Text(label, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Copy the code (marked sensitive, so the clipboard preview hides it) and close the alert. */
+    private fun copy(code: String) {
+        val clip = ClipData.newPlainText("Code", code)
+        clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+        Log.i("NotiFire", "copied code to clipboard")
+        status = "Copied"
+        window.decorView.postDelayed({ dismiss() }, 800)
+    }
+
+    /** Whether the phone is unlocked; the code (and message) are only shown then, unless the rule says otherwise. */
+    private var unlocked by mutableStateOf(false)
+
+    override fun onResume() {
+        super.onResume()
+        unlocked = !getSystemService(KeyguardManager::class.java).isKeyguardLocked
     }
 
     override fun onDestroy() {

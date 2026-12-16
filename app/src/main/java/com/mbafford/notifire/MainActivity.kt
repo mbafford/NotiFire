@@ -126,6 +126,7 @@ private fun App(resumeTick: Int) {
                     onToggle = { r, on -> save(rules.map { if (it.id == r.id) it.copy(enabled = on) else it }) },
                     onEdit = { screen = Screen.Edit(it, isNew = false) },
                     onAdd = { screen = Screen.PickApp },
+                    onAddCodes = { smsCodeRule(ctx)?.let { screen = Screen.Edit(it, isNew = true) } },
                     onFromRecent = {
                         screen = Screen.Edit(Rule(pkg = it.pkg, appLabel = it.appLabel, channelId = it.channelId), isNew = true)
                     },
@@ -160,6 +161,7 @@ private fun Home(
     onToggle: (Rule, Boolean) -> Unit,
     onEdit: (Rule) -> Unit,
     onAdd: () -> Unit,
+    onAddCodes: () -> Unit,
     onFromRecent: (Seen) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -188,6 +190,21 @@ private fun Home(
             }
         }
 
+        if (rules.any { it.enabled && it.showCode } && sensitiveAccess(ctx) == false) item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                modifier = Modifier.padding(16.dp).fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Android hides codes from NotiFire", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Text messages with a code reach NotiFire as \"Sensitive notification content hidden\". " +
+                            "Allow it from a computer:\nadb shell appops set ${ctx.packageName} RECEIVE_SENSITIVE_NOTIFICATIONS allow"
+                    )
+                }
+            }
+        }
+
         item { SilentTestSwitch() }
         item { CaptureSwitch(onCaptureChange) }
 
@@ -205,7 +222,10 @@ private fun Home(
             )
         }
         item {
-            Button(onClick = onAdd, modifier = Modifier.padding(16.dp)) { Text("Add rule") }
+            Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onAdd) { Text("Add rule") }
+                OutlinedButton(onClick = onAddCodes) { Text("Add text-message codes") }
+            }
         }
 
         item {
@@ -292,6 +312,8 @@ private fun RuleEditor(
     var volumePct by remember { mutableIntStateOf(rule.volumePct) }
     var escalate by remember { mutableStateOf(rule.escalateSec.toString()) }
     var vibration by remember { mutableStateOf(rule.vibration) }
+    var showCode by remember { mutableStateOf(rule.showCode) }
+    var codeOnLockScreen by remember { mutableStateOf(rule.codeOnLockScreen) }
     val pickSound = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val picked = res.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
@@ -314,6 +336,8 @@ private fun RuleEditor(
         volumePct = volumePct,
         escalateSec = escalate.toIntOrNull()?.coerceIn(0, 300) ?: 5,
         vibration = vibration,
+        showCode = showCode,
+        codeOnLockScreen = codeOnLockScreen,
         enabled = true, // preview and test ignore the on/off switch
     )
 
@@ -424,6 +448,18 @@ private fun RuleEditor(
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = 16.dp),
         )
+        ListItem(
+            headlineContent = { Text("One-time codes") },
+            supportingContent = {
+                Text("Only alert on messages with a code, and show the code big with a Copy button.")
+            },
+            trailingContent = { Switch(showCode, onCheckedChange = { showCode = it }) },
+        )
+        if (showCode) ListItem(
+            headlineContent = { Text("Show code on lock screen") },
+            supportingContent = { Text("Off: the code and message appear once you unlock.") },
+            trailingContent = { Switch(codeOnLockScreen, onCheckedChange = { codeOnLockScreen = it }) },
+        )
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
             Switch(enabled, onCheckedChange = { enabled = it })
             Text("Enabled", modifier = Modifier.padding(start = 12.dp))
@@ -438,11 +474,13 @@ private fun RuleEditor(
         val testRule = draft.copy(durationSec = maxOf(10, draft.escalateSec + draft.soundSec + 5))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
             // Real vibration and sound (unless silent test mode is on).
+            val testCode = if (draft.showCode) "482913" else null
+            val testText = if (draft.showCode) "482913 is your Example verification code." else ""
             OutlinedButton(onClick = {
-                Alerter.start(ctx, testRule, "test-${rule.id}", "Test alert")
+                Alerter.start(ctx, testRule, "test-${rule.id}", "Test alert", testText, code = testCode)
             }) { Text("Test") }
             OutlinedButton(onClick = {
-                Alerter.start(ctx, testRule, "test-${rule.id}", "Test alert", silent = true)
+                Alerter.start(ctx, testRule, "test-${rule.id}", "Test alert", testText, silent = true, code = testCode)
             }) { Text("Silent test") }
         }
 
@@ -461,6 +499,12 @@ private fun RuleEditor(
                         color = MaterialTheme.colorScheme.primary,
                     )
                     if (n.text.isNotBlank()) Text(n.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (draft.showCode) Text(
+                        Codes.find(n.codeText)?.let { "Code: $it" }
+                            ?: if (Codes.isRedacted(n.matchText)) "Hidden by Android" else "No code found",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
             }
             HorizontalDivider()
@@ -543,9 +587,26 @@ private fun Rule.summary(): String = listOfNotNull(
     pattern.ifBlank { null }?.let { "matches \"$it\"" },
     autoPress.ifBlank { null }?.let { "auto-press \"$it\"" },
     bigButton.ifBlank { null }?.let { "big button \"$it\"" },
+    if (showCode) "codes" + if (codeOnLockScreen) " (on lock screen)" else "" else null,
     (if (vibration == Vibration.OFF) "no buzz" else "${vibration.label.lowercase()} buzz") +
         (if (escalateSec > 0) ", sound after ${escalateSec}s" else " + sound") + " at $volumePct%",
     "on screen ${durationSec}s",
 ).joinToString(" · ").let { if (channelId.isBlank() && pattern.isBlank()) "any notification · $it" else it }
+
+/** A one-time-code rule for the default SMS app (Google Messages on a Pixel), or null if there is none. */
+private fun smsCodeRule(ctx: Context): Rule? {
+    val pkg = android.provider.Telephony.Sms.getDefaultSmsPackage(ctx) ?: return null
+    return Rule(pkg = pkg, appLabel = appLabel(ctx, pkg), showCode = true, vibration = Vibration.SHORT, durationSec = 120)
+}
+
+/**
+ * Whether Android shows us notifications it thinks hold a one-time code (Android 15+ hides
+ * them from listeners without this appop, which only ADB can grant). Null if unknown.
+ */
+private fun sensitiveAccess(ctx: Context): Boolean? = runCatching {
+    val ops = ctx.getSystemService(android.app.AppOpsManager::class.java)
+    ops.unsafeCheckOpNoThrow("android:receive_sensitive_notifications", android.os.Process.myUid(), ctx.packageName) ==
+        android.app.AppOpsManager.MODE_ALLOWED
+}.getOrNull()
 
 private fun time(ms: Long): String = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(ms))

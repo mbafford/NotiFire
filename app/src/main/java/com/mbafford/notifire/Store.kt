@@ -32,6 +32,10 @@ data class Rule(
     val bigButton: String = "",
     /** What to do when a pressed button opens a screen in the app and that screen closes by itself. */
     val screenButton: ScreenButton = ScreenButton.OPEN_NOTIFICATION,
+    /** Text-message codes: only alert on messages with a one-time code, and show it big with a Copy button. */
+    val showCode: Boolean = false,
+    /** Show the code while the phone is locked; otherwise it appears after unlocking. */
+    val codeOnLockScreen: Boolean = false,
 ) {
     /** The sound to play, or null for none. */
     fun sound(ctx: Context): Uri? = when (soundUri) {
@@ -57,6 +61,11 @@ data class Rule(
     fun matches(n: Seen): Boolean {
         if (!enabled || n.pkg != pkg) return false
         if (channelId.isNotBlank() && channelId != n.channelId) return false
+        if (showCode) {
+            // Android hid the text from us: alert anyway, so a missing permission is noticed.
+            if (Codes.isRedacted(n.matchText)) return true
+            if (Codes.find(n.codeText) == null) return false
+        }
         if (pattern.isBlank()) return true
         // Treat the pattern as a regex; fall back to plain text if it doesn't compile.
         val re = runCatching { Regex(pattern, RegexOption.IGNORE_CASE) }.getOrNull()
@@ -71,6 +80,8 @@ data class Rule(
         .put("vibration", vibration.name.lowercase())
         .put("bigButton", bigButton)
         .put("screenButton", screenButton.key)
+        .put("showCode", showCode)
+        .put("codeOnLockScreen", codeOnLockScreen)
 
     companion object {
         fun fromJson(o: JSONObject) = Rule(
@@ -89,6 +100,8 @@ data class Rule(
             vibration = Vibration.parse(o.optString("vibration")),
             bigButton = o.optString("bigButton"),
             screenButton = ScreenButton.parse(o.optString("screenButton")),
+            showCode = o.optBoolean("showCode", false),
+            codeOnLockScreen = o.optBoolean("codeOnLockScreen", false),
         )
 
         const val NO_SOUND = "none"
@@ -153,19 +166,26 @@ data class Seen(
     val postedAt: Long,
     /** Labels of the notification's buttons. */
     val actions: List<String> = emptyList(),
+    /** For a conversation (MessagingStyle), the newest message alone; blank otherwise. */
+    val latest: String = "",
 ) {
     val matchText get() = "$title\n$text"
+
+    /** Where to look for a one-time code: the newest message, so an older code in the thread isn't picked. */
+    val codeText get() = latest.ifBlank { matchText }
 
     fun toJson(): JSONObject = JSONObject()
         .put("pkg", pkg).put("appLabel", appLabel).put("channelId", channelId)
         .put("title", title).put("text", text).put("postedAt", postedAt)
         .put("actions", JSONArray(actions))
+        .put("latest", latest)
 
     companion object {
         fun fromJson(o: JSONObject) = Seen(
             o.getString("pkg"), o.optString("appLabel"), o.optString("channelId"),
             o.optString("title"), o.optString("text"), o.optLong("postedAt"),
             o.optJSONArray("actions")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty(),
+            o.optString("latest"),
         )
     }
 }

@@ -60,6 +60,8 @@ object Alerter {
         val actions: List<Pair<String, PendingIntent>> = emptyList(),
         /** The profile the source notification came from (a work profile app is in another user). */
         val user: UserHandle = Process.myUserHandle(),
+        /** One-time code found in a text message (rule.showCode), shown big with a Copy button. */
+        val code: String? = null,
     ) {
         /** The notification had buttons when the alert started (a request with Approve/Deny style answers). */
         val hasButtons get() = actions.isNotEmpty()
@@ -94,12 +96,12 @@ object Alerter {
         active = a.copy(title = title, text = text, contentIntent = contentIntent, actions = actions)
         Log.i("NotiFire", "alert updated, buttons=${actions.map { it.first }}")
         // A request whose buttons went away was answered (OneLogin reposts "approved" with none).
-        if (a.hasButtons && actions.isEmpty()) {
+        if (a.hasButtons && actions.isEmpty() && !a.rule.showCode) {
             Log.i("NotiFire", "request answered (buttons gone); closing alert")
             appCtx?.let(::stop)
             return
         }
-        alertedSig[key] = signature(title, text, actions) to SystemClock.elapsedRealtime()
+        if (!a.rule.showCode) alertedSig[key] = signature(title, text, actions) to SystemClock.elapsedRealtime()
         handler.postDelayed(timeout, a.rule.durationSec * 1000L)
     }
 
@@ -128,6 +130,8 @@ object Alerter {
     @Synchronized
     fun pressed(ctx: Context, label: String, opensScreen: Boolean) {
         val a = active ?: return
+        // A text message's own buttons (Mark as read) don't answer anything; we're done.
+        if (a.rule.showCode) return stop(ctx.applicationContext)
         stopSound(ctx.applicationContext)
         handler.removeCallbacks(timeout)
         handler.removeCallbacks(reshow)
@@ -138,6 +142,7 @@ object Alerter {
     /** The user opened the app or notification from the alert: come back later only if still waiting. */
     @Synchronized
     fun handedOff(ctx: Context) {
+        if (active?.rule?.showCode == true) return stop(ctx.applicationContext)
         stopSound(ctx.applicationContext)
         handler.removeCallbacks(timeout)
         handler.removeCallbacks(reshow)
@@ -182,6 +187,8 @@ object Alerter {
      * to respond.") counts as waiting until it goes away.
      */
     private fun stillWaiting(a: Active): Boolean {
+        // A text message isn't a request: it sits in the shade until read, so don't wait on it.
+        if (a.rule.showCode) return false
         val sbn = AlertListener.current(a.key) ?: return false
         return !a.hasButtons || !sbn.notification.actions.isNullOrEmpty()
     }
@@ -254,13 +261,16 @@ object Alerter {
      * every couple of minutes, so a request's "approved" follow-up doesn't ring.
      */
     @Synchronized
-    fun shouldAlert(key: String, title: String, text: String, actions: List<Pair<String, PendingIntent>>): Boolean {
+    fun shouldAlert(
+        key: String, title: String, text: String, actions: List<Pair<String, PendingIntent>>, sigOverride: String? = null,
+    ): Boolean {
         val now = SystemClock.elapsedRealtime()
         alertedSig.values.removeAll { now - it.second > REALERT_AFTER_MS }
-        val sig = signature(title, text, actions)
+        val sig = sigOverride ?: signature(title, text, actions)
         val last = alertedSig[key]
         val again = when {
             last == null -> true
+            sigOverride != null -> last.first != sig
             actions.isEmpty() -> false
             else -> last.first != sig
         }
@@ -284,11 +294,12 @@ object Alerter {
         actions: List<Pair<String, PendingIntent>> = emptyList(),
         silent: Boolean = Store.silentTestActive(ctx),
         user: UserHandle = Process.myUserHandle(),
+        code: String? = null,
     ) {
         val app = ctx.applicationContext
         stop(app)
         appCtx = app
-        active = Active(rule, key, title, text, silent, contentIntent, actions, user)
+        active = Active(rule, key, title, text, silent, contentIntent, actions, user, code)
         Log.i("NotiFire", "alert rule=${rule.id} pkg=${rule.pkg} silent=$silent escalateSec=${rule.escalateSec}")
 
         // Vibrate first. If nothing is pressed within escalateSec, vibrate again and play the sound.
